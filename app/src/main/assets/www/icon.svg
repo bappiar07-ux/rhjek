@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="pkBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B5563" />
+      <stop offset="100%" stop-color="#009E73" />
+    </linearGradient>
+    <linearGradient id="pkKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#DCEBF0" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#pkBg)" />
+  <rect x="76" y="146" width="360" height="224" rx="34" fill="#DCEBF0" fill-opacity="0.2" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="6" />
+  <rect x="104" y="176" width="58" height="48" rx="12" fill="url(#pkKey)" />
+  <rect x="176" y="176" width="58" height="48" rx="12" fill="url(#pkKey)" />
+  <rect x="248" y="176" width="58" height="48" rx="12" fill="url(#pkKey)" />
+  <rect x="320" y="176" width="88" height="48" rx="12" fill="#00D09C" />
+  <rect x="104" y="238" width="88" height="48" rx="12" fill="url(#pkKey)" />
+  <rect x="206" y="238" width="96" height="48" rx="12" fill="url(#pkKey)" />
+  <rect x="316" y="238" width="92" height="48" rx="12" fill="url(#pkKey)" />
+  <rect x="104" y="300" width="64" height="46" rx="12" fill="#B4D1DA" />
+  <rect x="180" y="300" width="152" height="46" rx="12" fill="url(#pkKey)" />
+  <rect x="344" y="300" width="64" height="46" rx="12" fill="#00B37E" />
+  <circle cx="364" cy="200" r="10" fill="#FFFFFF" />
+</svg>

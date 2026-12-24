@@ -13,7 +13,6 @@
         android:theme="@style/Theme.Material3.DayNight.NoActionBar"
         android:usesCleartextTraffic="false">
 
-        <!-- Setup Activity: Enable PinKey, Pick Default Keyboard & Grant Mic Permission -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -23,7 +22,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Real Android System-Wide Keyboard Service (WhatsApp, Messenger, TikTok, SMS, etc.) -->
         <service
             android:name=".PinKeyService"
             android:exported="true"
@@ -37,7 +35,6 @@
                 android:resource="@xml/method" />
         </service>
 
-        <!-- FileProvider for Gboard-style direct image/voice sharing via commitContent & ACTION_SEND -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

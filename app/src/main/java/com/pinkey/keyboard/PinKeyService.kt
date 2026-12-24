@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ClipDescription
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
@@ -17,6 +18,8 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -25,22 +28,27 @@ import androidx.core.content.FileProvider
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Full native Android InputMethodService host for PinKey.
- * Works just like Gboard inside WhatsApp, Messenger, TikTok, SMS, Email, etc.:
- *  - Direct text commit, Bengali Unicode, emojis, backspace, cursor move, enter/send
+ * Full native Android InputMethodService host for PinKey (v1.2 — Zero Login, Offline Bundled).
+ * Loads PinKey directly from app/src/main/assets/www/ via https://appassets.androidplatform.net/
+ * so WhatsApp, Messenger, TikTok, SMS, Email work IMMEDIATELY with:
+ *  - NO Google Sign-In / NO login screen / NO account required
+ *  - Instant offline startup straight from the APK
+ *  - Direct InputConnection text commit, Bengali Unicode, emojis, backspace, cursor move, send
  *  - Direct image/sticker/product media insert via InputConnectionCompat.commitContent
  *  - Automatic ACTION_SEND share targeting the active app for voice notes (.wav/.m4a/.mp3)
- *  - Microphone permission passthrough for voice typing inside the keyboard
  */
 class PinKeyService : InputMethodService() {
     companion object {
-        // Pre-filled with your current PinKey HTTPS URL. Change this if you deploy to a custom domain.
-        private const val APP_URL = "https://ais-dev-jwu7rsrmsmegyfb5mvs3t2-703661999414.asia-southeast1.run.app"
-        private const val DEFAULT_HEIGHT_DP = 360
+        private const val LOCAL_HOST = "appassets.androidplatform.net"
+        private const val LOCAL_URL = "https://$LOCAL_HOST/"
+        private const val USE_OFFLINE_ASSETS = true
+        private const val REMOTE_APP_URL = ""
+        private const val DEFAULT_HEIGHT_DP = 368
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -48,21 +56,138 @@ class PinKeyService : InputMethodService() {
     private var webView: WebView? = null
     private var currentEditorInfo: EditorInfo? = null
 
+    private fun guessMimeType(path: String): String {
+        val lower = path.lowercase()
+        return when {
+            lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html"
+            lower.endsWith(".js") || lower.endsWith(".mjs") -> "text/javascript"
+            lower.endsWith(".css") -> "text/css"
+            lower.endsWith(".json") || lower.endsWith(".webmanifest") -> "application/json"
+            lower.endsWith(".svg") -> "image/svg+xml"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".webp") -> "image/webp"
+            lower.endsWith(".ico") -> "image/x-icon"
+            lower.endsWith(".woff2") -> "font/woff2"
+            lower.endsWith(".woff") -> "font/woff"
+            lower.endsWith(".ttf") -> "font/ttf"
+            lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".wav") -> "audio/wav"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun isTextMime(mime: String): Boolean {
+        return mime.startsWith("text/") || mime == "application/json" || mime == "image/svg+xml"
+    }
+
+    private fun serveLocalAsset(rawPath: String?): WebResourceResponse {
+        val cleaned = (rawPath ?: "")
+            .substringBefore("?")
+            .substringBefore("#")
+            .trimStart('/')
+        val candidate = if (cleaned.isEmpty() || cleaned.endsWith("/")) "index.html" else cleaned
+
+        val headers = mapOf("Access-Control-Allow-Origin" to "*")
+
+        if (candidate.contains("..")) {
+            return WebResourceResponse(
+                "text/plain",
+                "UTF-8",
+                403,
+                "Forbidden",
+                headers,
+                ByteArrayInputStream(ByteArray(0))
+            )
+        }
+
+        return try {
+            val stream = assets.open("www/$candidate")
+            val mime = guessMimeType(candidate)
+            WebResourceResponse(
+                mime,
+                if (isTextMime(mime)) "UTF-8" else null,
+                200,
+                "OK",
+                headers,
+                stream
+            )
+        } catch (_: Exception) {
+            val hasExt = candidate.substringAfterLast('/').contains('.')
+            if (!hasExt) {
+                try {
+                    val indexStream = assets.open("www/index.html")
+                    WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, indexStream)
+                } catch (_: Exception) {
+                    WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        404,
+                        "Not Found",
+                        headers,
+                        ByteArrayInputStream(ByteArray(0))
+                    )
+                }
+            } else {
+                WebResourceResponse(
+                    "text/plain",
+                    "UTF-8",
+                    404,
+                    "Not Found",
+                    headers,
+                    ByteArrayInputStream(ByteArray(0))
+                )
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreateInputView(): View {
-        val container = FrameLayout(this)
+        val container = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#CBE4EA"))
+        }
         val heightPx = (resources.displayMetrics.density * DEFAULT_HEIGHT_DP).toInt()
+        val startUrl = if (USE_OFFLINE_ASSETS || REMOTE_APP_URL.isBlank()) LOCAL_URL else REMOTE_APP_URL
+
         val wv = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 heightPx
             )
+            setBackgroundColor(Color.parseColor("#CBE4EA"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.allowFileAccess = false
-            webViewClient = WebViewClient()
+            settings.allowContentAccess = true
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val uri = request?.url ?: return null
+                    if (USE_OFFLINE_ASSETS && uri.scheme == "https" && uri.host == LOCAL_HOST) {
+                        return serveLocalAsset(uri.path)
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val uri = request?.url ?: return false
+                    // Keep the keyboard strictly inside PinKey; never redirect to Google Sign-In
+                    if (USE_OFFLINE_ASSETS && uri.host != LOCAL_HOST) {
+                        return true
+                    }
+                    if (!USE_OFFLINE_ASSETS && uri.host == "accounts.google.com") {
+                        return true
+                    }
+                    return false
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
                     val hasMic = ContextCompat.checkSelfPermission(
@@ -78,7 +203,7 @@ class PinKeyService : InputMethodService() {
                 }
             }
             addJavascriptInterface(PinKeyBridge(), "AndroidIME")
-            loadUrl(APP_URL)
+            loadUrl(startUrl)
         }
         containerView = container
         webView = wv
@@ -114,7 +239,6 @@ class PinKeyService : InputMethodService() {
         try {
             startActivity(sendIntent)
         } catch (_: Exception) {
-            // Host app rejected direct package share — open generic chooser (WhatsApp/Messenger/TikTok)
             val chooser = Intent.createChooser(
                 Intent(Intent.ACTION_SEND).apply {
                     type = mimeType
@@ -214,7 +338,6 @@ class PinKeyService : InputMethodService() {
                 val dir = File(cacheDir, "shared_media")
                 if (!dir.exists()) dir.mkdirs()
 
-                // Keep cache folder small by cleaning old temporary media
                 dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(12)?.forEach { it.delete() }
 
                 val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "pinkey_media" }
@@ -229,7 +352,6 @@ class PinKeyService : InputMethodService() {
                     val info = currentEditorInfo
                     val cleanMime = mimeType.substringBefore(";").trim().lowercase()
 
-                    // Try Gboard-style direct commitContent first (works for images/stickers/GIFs in WhatsApp/Messenger)
                     var committed = false
                     if (ic != null && info != null) {
                         val supported = EditorInfoCompat.getContentMimeTypes(info)
@@ -256,8 +378,6 @@ class PinKeyService : InputMethodService() {
                         }
                     }
 
-                    // If the active app doesn't accept direct commitContent (e.g., audio voice notes),
-                    // open direct ACTION_SEND targeted at that exact app (WhatsApp / Messenger / TikTok)!
                     if (!committed) {
                         shareFileViaIntent(contentUri, cleanMime, caption)
                     }

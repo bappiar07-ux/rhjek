@@ -35,13 +35,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "PinKey ডিফল্ট কিবোর্ড সেটআপ"
+            text = "PinKey ডিফল্ট কিবোর্ড (v1.2)"
             textSize = 23f
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 20)
         }
 
         val desc = TextView(this).apply {
-            text = "১. প্রথমে 'কিবোর্ড চালু করুন' বাটনে চাপ দিয়ে PinKey অন করুন।\n" +
+            text = "কোনো লগইন বা Google Sign-In লাগবে না — অফলাইনে সরাসরি চালু হবে!\n\n" +
+                "১. প্রথমে 'কিবোর্ড চালু করুন' বাটনে চাপ দিয়ে PinKey অন করুন।\n" +
                 "২. এরপর 'ডিফল্ট কিবোর্ড সিলেক্ট করুন' চাপ দিয়ে PinKey বেছে নিন।\n" +
                 "৩. ভয়েস টাইপিং ও ভয়েস পিন রেকর্ডিংয়ের জন্য মাইক্রোফোন অনুমতি দিন।"
             textSize = 15f
