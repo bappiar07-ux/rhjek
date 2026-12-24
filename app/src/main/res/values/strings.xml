@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PinKey</string>
+    <string name="ime_name">PinKey স্মার্ট বাংলা কিবোর্ড</string>
+    <string name="subtype_bn">বাংলা (PinKey)</string>
+    <string name="subtype_en">English (PinKey)</string>
+</resources>
