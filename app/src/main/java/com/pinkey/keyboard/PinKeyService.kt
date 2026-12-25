@@ -2,6 +2,7 @@ package com.pinkey.keyboard
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,8 +10,12 @@ import android.graphics.Color
 import android.inputmethodservice.InputMethodService
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.View
@@ -33,9 +38,10 @@ import androidx.core.view.inputmethod.InputContentInfoCompat
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import org.json.JSONObject
 
 /**
- * Full native Android InputMethodService host for PinKey (v1.3 — Zero Login, Offline Bundled).
+ * Full native Android InputMethodService host for PinKey (v1.5 — Native Continuous Voice Typing).
  * Loads PinKey directly from app/src/main/assets/www/ via https://appassets.androidplatform.net/
  * so WhatsApp, Messenger, TikTok, SMS, Email work IMMEDIATELY with:
  *  - NO Google Sign-In / NO login screen / NO account required
@@ -57,6 +63,239 @@ class PinKeyService : InputMethodService() {
     private var containerView: FrameLayout? = null
     private var webView: WebView? = null
     private var currentEditorInfo: EditorInfo? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var voiceKeepAlive = false
+    private var currentVoiceLang = "bn-BD"
+    private var voiceRestartRunnable: Runnable? = null
+    private var lastRmsEmitMs = 0L
+
+    private fun emitVoiceEvent(type: String, extras: Map<String, Any> = emptyMap()) {
+        val obj = JSONObject()
+        obj.put("type", type)
+        for ((k, v) in extras) {
+            obj.put(k, v)
+        }
+        val js = "window.__pkNativeVoiceEvent && window.__pkNativeVoiceEvent(" + obj.toString() + ");"
+        mainHandler.post {
+            webView?.evaluateJavascript(js, null)
+        }
+    }
+
+    private fun destroySpeechRecognizerInternal() {
+        voiceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        voiceRestartRunnable = null
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+            // ignore
+        }
+        speechRecognizer = null
+    }
+
+    private fun scheduleVoiceRestart(delayMs: Long) {
+        if (!voiceKeepAlive) return
+        voiceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (voiceKeepAlive) {
+                startListeningOnce(currentVoiceLang)
+            }
+        }
+        voiceRestartRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun startListeningOnce(langCode: String) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            voiceKeepAlive = false
+            emitVoiceEvent(
+                "error",
+                mapOf(
+                    "code" to "no_permission",
+                    "message" to "মাইক্রোফোন অনুমতি দিন (PinKey অ্যাপ খুলে ৩ নম্বর বাটন চাপুন)।"
+                )
+            )
+            return
+        }
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            voiceKeepAlive = false
+            emitVoiceEvent(
+                "error",
+                mapOf(
+                    "code" to "unavailable",
+                    "message" to "ফোনে Google ভয়েস রিকগনিশন সেবা চালু নেই।"
+                )
+            )
+            return
+        }
+
+        destroySpeechRecognizerInternal()
+        val recognizer = try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (_: Exception) {
+            voiceKeepAlive = false
+            emitVoiceEvent(
+                "error",
+                mapOf(
+                    "code" to "create_failed",
+                    "message" to "ভয়েস ইঞ্জিন চালু করা যায়নি। আবার চেষ্টা করুন।"
+                )
+            )
+            return
+        }
+        speechRecognizer = recognizer
+
+        val normalizedLang = if (langCode == "en-US") "en-US" else "bn-BD"
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, normalizedLang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, normalizedLang)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            putExtra("android.speech.extra.DICTATION_MODE", true)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+        }
+
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                emitVoiceEvent("ready")
+            }
+
+            override fun onBeginningOfSpeech() {}
+
+            override fun onRmsChanged(rmsdB: Float) {
+                val now = System.currentTimeMillis()
+                if (now - lastRmsEmitMs >= 80L) {
+                    lastRmsEmitMs = now
+                    emitVoiceEvent("rms", mapOf("rms" to rmsdB.toDouble()))
+                }
+            }
+
+            override fun onBufferReceived(buffer: ByteArray?) {}
+
+            override fun onEndOfSpeech() {}
+
+            override fun onError(error: Int) {
+                when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH,
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        currentInputConnection?.finishComposingText()
+                        if (voiceKeepAlive) {
+                            scheduleVoiceRestart(180L)
+                        } else {
+                            emitVoiceEvent("stopped")
+                        }
+                    }
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                        if (voiceKeepAlive) {
+                            scheduleVoiceRestart(420L)
+                        } else {
+                            currentInputConnection?.finishComposingText()
+                            emitVoiceEvent(
+                                "error",
+                                mapOf("code" to "busy", "message" to "ভয়েস সেবা ব্যস্ত, আবার চেষ্টা করুন।")
+                            )
+                        }
+                    }
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                        voiceKeepAlive = false
+                        currentInputConnection?.finishComposingText()
+                        emitVoiceEvent(
+                            "error",
+                            mapOf(
+                                "code" to "no_permission",
+                                "message" to "মাইক্রোফোন অনুমতি দিন (PinKey অ্যাপ খুলে ৩ নম্বর বাটন চাপুন)।"
+                            )
+                        )
+                    }
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                        voiceKeepAlive = false
+                        currentInputConnection?.finishComposingText()
+                        emitVoiceEvent(
+                            "error",
+                            mapOf(
+                                "code" to "lang_unavailable",
+                                "message" to "বাংলা ভয়েস প্যাক ডাউনলোড করুন (Settings → Google → Voice → Offline speech recognition)।"
+                            )
+                        )
+                    }
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    SpeechRecognizer.ERROR_SERVER -> {
+                        voiceKeepAlive = false
+                        currentInputConnection?.finishComposingText()
+                        emitVoiceEvent(
+                            "error",
+                            mapOf(
+                                "code" to "network",
+                                "message" to "ইন্টারনেট বা অফলাইন বাংলা ভয়েস প্যাক চালু করুন (Settings → Google → Voice)।"
+                            )
+                        )
+                    }
+                    else -> {
+                        currentInputConnection?.finishComposingText()
+                        if (voiceKeepAlive) {
+                            scheduleVoiceRestart(300L)
+                        } else {
+                            emitVoiceEvent("stopped")
+                        }
+                    }
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val best = matches?.firstOrNull()?.trim().orEmpty()
+                if (best.isNotEmpty()) {
+                    currentInputConnection?.commitText("$best ", 1)
+                    emitVoiceEvent("final", mapOf("text" to best))
+                } else {
+                    currentInputConnection?.finishComposingText()
+                }
+                if (voiceKeepAlive) {
+                    scheduleVoiceRestart(140L)
+                } else {
+                    emitVoiceEvent("stopped")
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val partial = matches?.firstOrNull()?.trim().orEmpty()
+                if (partial.isNotEmpty()) {
+                    currentInputConnection?.setComposingText(partial, 1)
+                    emitVoiceEvent("partial", mapOf("text" to partial))
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        try {
+            recognizer.startListening(intent)
+        } catch (_: Exception) {
+            voiceKeepAlive = false
+            emitVoiceEvent(
+                "error",
+                mapOf("code" to "start_failed", "message" to "ভয়েস রেকর্ডিং শুরু করা যায়নি।")
+            )
+        }
+    }
+
+    private fun stopNativeVoiceInternal() {
+        voiceKeepAlive = false
+        destroySpeechRecognizerInternal()
+        currentInputConnection?.finishComposingText()
+        emitVoiceEvent("stopped")
+    }
 
     private fun guessMimeType(path: String): String {
         val lower = path.lowercase()
@@ -247,13 +486,18 @@ class PinKeyService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        if (voiceKeepAlive || speechRecognizer != null) {
+            stopNativeVoiceInternal()
+        }
         currentEditorInfo = null
     }
 
     private fun shareFileViaIntent(fileUri: android.net.Uri, mimeType: String, caption: String) {
         val targetPackage = currentEditorInfo?.packageName
+        val safeClip = ClipData.newRawUri("pinkey_media", fileUri)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
+            clipData = safeClip
             putExtra(Intent.EXTRA_STREAM, fileUri)
             if (caption.isNotBlank()) {
                 putExtra(Intent.EXTRA_TEXT, caption)
@@ -267,15 +511,16 @@ class PinKeyService : InputMethodService() {
         try {
             startActivity(sendIntent)
         } catch (_: Exception) {
-            val chooser = Intent.createChooser(
-                Intent(Intent.ACTION_SEND).apply {
-                    type = mimeType
-                    putExtra(Intent.EXTRA_STREAM, fileUri)
-                    if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                },
-                "পাঠান"
-            ).apply {
+            val baseIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                clipData = safeClip
+                putExtra(Intent.EXTRA_STREAM, fileUri)
+                if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(baseIntent, "পাঠান").apply {
+                clipData = safeClip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
@@ -291,6 +536,20 @@ class PinKeyService : InputMethodService() {
         fun commitText(text: String) {
             mainHandler.post {
                 currentInputConnection?.commitText(text, 1)
+            }
+        }
+
+        @JavascriptInterface
+        fun setComposingText(text: String) {
+            mainHandler.post {
+                currentInputConnection?.setComposingText(text, 1)
+            }
+        }
+
+        @JavascriptInterface
+        fun finishComposingText() {
+            mainHandler.post {
+                currentInputConnection?.finishComposingText()
             }
         }
 
@@ -381,7 +640,14 @@ class PinKeyService : InputMethodService() {
                     val cleanMime = mimeType.substringBefore(";").trim().lowercase()
 
                     var committed = false
-                    if (ic != null && info != null) {
+                    // CRITICAL: When sending an image WITH a text caption (e.g., Product Catalog),
+                    // WhatsApp/Messenger open a full-screen preview on commitContent() and drop
+                    // any subsequent ic.commitText(caption). Always use ACTION_SEND with both
+                    // EXTRA_STREAM + EXTRA_TEXT + ClipData so photo and text arrive together!
+                    val needsCombinedImageCaption = cleanMime.startsWith("image/") && caption.isNotBlank()
+                    val isAudio = cleanMime.startsWith("audio/")
+
+                    if (!needsCombinedImageCaption && !isAudio && ic != null && info != null) {
                         val supported = EditorInfoCompat.getContentMimeTypes(info)
                         val acceptsMime = supported.any { pattern ->
                             pattern == "*/*" ||
@@ -400,9 +666,6 @@ class PinKeyService : InputMethodService() {
                                 null
                             )
                             committed = InputConnectionCompat.commitContent(ic, info, inputContentInfo, flags, null)
-                            if (committed && caption.isNotBlank()) {
-                                ic.commitText(caption, 1)
-                            }
                         }
                     }
 
@@ -446,13 +709,32 @@ class PinKeyService : InputMethodService() {
         @JavascriptInterface
         fun resizeKeyboard(heightDp: Int) {
             mainHandler.post {
-                val clamped = heightDp.coerceIn(240, 520)
-                val px = (resources.displayMetrics.density * clamped).toInt()
+                val metrics = resources.displayMetrics
+                val maxScreenPx = (metrics.heightPixels * 0.62f).toInt().coerceAtLeast(280)
+                val requestedPx = (metrics.density * heightDp.coerceIn(240, 520)).toInt()
+                val finalPx = requestedPx.coerceAtMost(maxScreenPx)
                 webView?.layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
-                    px
+                    finalPx
                 )
                 webView?.requestLayout()
+            }
+        }
+
+        @JavascriptInterface
+        fun startNativeVoice(langCode: String): Boolean {
+            mainHandler.post {
+                currentVoiceLang = if (langCode == "en-US") "en-US" else "bn-BD"
+                voiceKeepAlive = true
+                startListeningOnce(currentVoiceLang)
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun stopNativeVoice() {
+            mainHandler.post {
+                stopNativeVoiceInternal()
             }
         }
 
@@ -468,6 +750,8 @@ class PinKeyService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        voiceKeepAlive = false
+        destroySpeechRecognizerInternal()
         webView?.destroy()
         webView = null
         containerView = null

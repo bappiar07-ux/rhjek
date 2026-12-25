@@ -35,7 +35,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "PinKey ডিফল্ট কিবোর্ড (v1.3)"
+            text = "PinKey ডিফল্ট কিবোর্ড (v1.5)"
             textSize = 23f
             setPadding(0, 0, 0, 20)
         }
