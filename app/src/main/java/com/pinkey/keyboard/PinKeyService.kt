@@ -50,7 +50,7 @@ import java.io.FileOutputStream
 import org.json.JSONObject
 
 /**
- * Full native Android InputMethodService host for PinKey (v1.9 — OGG/Opus Voice + Direct In-Chat Auto-Send).
+ * Full native Android InputMethodService host for PinKey (v2.0 — OGG/Opus Voice + WhatsApp & Messenger Auto-Send).
  * Loads PinKey directly from app/src/main/assets/www/ via https://appassets.androidplatform.net/
  * so WhatsApp, WhatsApp Business, Dual WhatsApp Business, Messenger, Telegram work with:
  *  - NO Google Sign-In / NO login screen / NO account required
@@ -841,6 +841,14 @@ class PinKeyService : InputMethodService() {
                     //      automate Attach -> (Audio OR new Document -> Browse/Search) -> PK_<stamp> -> Send
                     //      right INSIDE the active chat without leaving or showing "Complete action using"!
                     if (isAudio) {
+                        if (bytes.isEmpty()) {
+                            Toast.makeText(
+                                this@PinKeyService,
+                                "ভয়েস ফাইলটি খালি — মুছে ফেলে আবার রেকর্ড বা আপলোড করুন।",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@post
+                        }
                         val isOggBytes = isOggMagic(bytes) ||
                             safeName.endsWith(".ogg", ignoreCase = true) ||
                             safeName.endsWith(".opus", ignoreCase = true)
@@ -850,9 +858,11 @@ class PinKeyService : InputMethodService() {
                         } else {
                             safeName
                         }
+                        // Same primary API as images/products: try native commitContent() first
                         if (tryCommitContent(contentUri, finalName, finalMime)) {
                             return@post
                         }
+                        val isMessenger = targetPkg == "com.facebook.orca"
                         if (isWhatsApp) {
                             if (autoService != null && PinKeyAccessibilityService.isEnabled()) {
                                 val ext = if (isOggBytes) "ogg" else safeName.substringAfterLast(".", "ogg").ifBlank { "ogg" }
@@ -886,6 +896,12 @@ class PinKeyService : InputMethodService() {
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
+                        } else if (isMessenger && (autoService == null || !PinKeyAccessibilityService.isEnabled())) {
+                            Toast.makeText(
+                                this@PinKeyService,
+                                "Messenger-এ অটো-সেন্ড করতে PinKey অ্যাপে ৪ নম্বর অনুমতি চালু করুন।",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                         shareFileViaIntent(contentUri, finalMime, caption, true)
                         return@post

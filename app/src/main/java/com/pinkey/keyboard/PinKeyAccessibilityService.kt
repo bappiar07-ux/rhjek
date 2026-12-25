@@ -12,7 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 
 /**
- * Accessibility helper (v1.9) that sends pinned OGG VOICE, PRODUCT, and IMAGE straight inside
+ * Accessibility helper (v2.0) that sends pinned OGG VOICE, PRODUCT, and IMAGE straight inside
  * the currently open WhatsApp / WhatsApp Business / Dual WhatsApp Business chat with 1 click:
  *  - Voice notes (.ogg / Opus): supports BOTH the classic Attach -> Audio menu AND the redesigned 2025/2026
  *    WhatsApp Business Attach -> Document -> Browse documents / Audio filter -> Search PK_* -> Send!
@@ -96,7 +96,10 @@ class PinKeyAccessibilityService : AccessibilityService() {
             "${targetPackage}:id/conversation_contact_name",
             "com.whatsapp:id/conversation_contact_name",
             "com.whatsapp.w4b:id/conversation_contact_name",
-            "${targetPackage}:id/toolbar_title"
+            "com.facebook.orca:id/thread_title",
+            "com.facebook.orca:id/title",
+            "${targetPackage}:id/toolbar_title",
+            "android:id/action_bar_title"
         )
         for (id in ids) {
             try {
@@ -722,7 +725,8 @@ class PinKeyAccessibilityService : AccessibilityService() {
         if (task.chatTitle.isNotBlank() && !task.contactTapped) {
             val contactNode = findNodeByPredicate(root) { n ->
                 val txt = n.text?.toString()?.trim().orEmpty()
-                txt.equals(task.chatTitle, ignoreCase = true)
+                txt.equals(task.chatTitle, ignoreCase = true) ||
+                    (task.chatTitle.length >= 3 && txt.contains(task.chatTitle, ignoreCase = true))
             }
             if (contactNode != null && clickNodeOrParent(contactNode)) {
                 task.contactTapped = true
