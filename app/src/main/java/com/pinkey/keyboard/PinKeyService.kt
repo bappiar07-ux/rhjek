@@ -38,6 +38,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.inputmethod.EditorInfoCompat
@@ -49,7 +50,7 @@ import java.io.FileOutputStream
 import org.json.JSONObject
 
 /**
- * Full native Android InputMethodService host for PinKey (v1.8 — Direct In-Chat Voice + Product + Image).
+ * Full native Android InputMethodService host for PinKey (v1.9 — OGG/Opus Voice + Direct In-Chat Auto-Send).
  * Loads PinKey directly from app/src/main/assets/www/ via https://appassets.androidplatform.net/
  * so WhatsApp, WhatsApp Business, Dual WhatsApp Business, Messenger, Telegram work with:
  *  - NO Google Sign-In / NO login screen / NO account required
@@ -321,6 +322,7 @@ class PinKeyService : InputMethodService() {
             lower.endsWith(".woff") -> "font/woff"
             lower.endsWith(".ttf") -> "font/ttf"
             lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".ogg") || lower.endsWith(".opus") -> "audio/ogg"
             lower.endsWith(".wav") -> "audio/wav"
             else -> "application/octet-stream"
         }
@@ -505,10 +507,19 @@ class PinKeyService : InputMethodService() {
         return when (cleaned) {
             "image/jpg" -> "image/jpeg"
             "audio/mp3" -> "audio/mpeg"
+            "audio/opus", "application/ogg", "audio/x-ogg" -> "audio/ogg"
             "audio/x-wav" -> "audio/wav"
             "audio/m4a", "audio/x-m4a" -> "audio/mp4"
             else -> cleaned
         }
+    }
+
+    private fun isOggMagic(bytes: ByteArray): Boolean {
+        return bytes.size >= 4 &&
+            bytes[0] == 'O'.code.toByte() &&
+            bytes[1] == 'g'.code.toByte() &&
+            bytes[2] == 'g'.code.toByte() &&
+            bytes[3] == 'S'.code.toByte()
     }
 
     private fun isKnownChatPackage(pkg: String): Boolean {
@@ -830,27 +841,53 @@ class PinKeyService : InputMethodService() {
                     //      automate Attach -> (Audio OR new Document -> Browse/Search) -> PK_<stamp> -> Send
                     //      right INSIDE the active chat without leaving or showing "Complete action using"!
                     if (isAudio) {
-                        if (tryCommitContent(contentUri, safeName, cleanMime)) {
+                        val isOggBytes = isOggMagic(bytes) ||
+                            safeName.endsWith(".ogg", ignoreCase = true) ||
+                            safeName.endsWith(".opus", ignoreCase = true)
+                        val finalMime = if (isOggBytes) "audio/ogg" else cleanMime
+                        val finalName = if (isOggBytes && !safeName.endsWith(".ogg", ignoreCase = true)) {
+                            safeName.substringBeforeLast(".") + ".ogg"
+                        } else {
+                            safeName
+                        }
+                        if (tryCommitContent(contentUri, finalName, finalMime)) {
                             return@post
                         }
-                        if (isWhatsApp && autoService != null && PinKeyAccessibilityService.isEnabled()) {
-                            val ext = safeName.substringAfterLast(".", "wav").ifBlank { "wav" }
-                            val stamp = (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
-                            val stem = safeName.substringBeforeLast(".").replace(Regex("[^a-zA-Z0-9_-]"), "_").take(18).ifBlank { "voice" }
-                            val searchToken = "PK_${stamp}"
-                            val uniqueAudioName = "${searchToken}_${stem}.${ext}"
-                            val savedName = saveAudioToMediaStore(bytes, cleanMime, uniqueAudioName)
-                            if (savedName != null) {
-                                autoService.armVoiceInChatAutoSend(
-                                    targetPackage = targetPkg,
-                                    displayName = savedName,
-                                    searchToken = searchToken
-                                )
-                                requestHideSelf(0)
-                                return@post
+                        if (isWhatsApp) {
+                            if (autoService != null && PinKeyAccessibilityService.isEnabled()) {
+                                val ext = if (isOggBytes) "ogg" else safeName.substringAfterLast(".", "ogg").ifBlank { "ogg" }
+                                val stamp = (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
+                                val stem = safeName.substringBeforeLast(".").replace(Regex("[^a-zA-Z0-9_-]"), "_").take(18).ifBlank { "voice" }
+                                val searchToken = "PK_${stamp}"
+                                val uniqueAudioName = "${searchToken}_${stem}.${ext}"
+                                val savedName = saveAudioToMediaStore(bytes, finalMime, uniqueAudioName)
+                                if (savedName != null) {
+                                    // Wait briefly so MediaStore / documentsui finishes indexing the new .ogg row
+                                    mainHandler.postDelayed({
+                                        autoService.armVoiceInChatAutoSend(
+                                            targetPackage = targetPkg,
+                                            displayName = savedName,
+                                            searchToken = searchToken
+                                        )
+                                        requestHideSelf(0)
+                                    }, 220L)
+                                    return@post
+                                } else {
+                                    Toast.makeText(
+                                        this@PinKeyService,
+                                        "অডিও ফাইল সেভ করা যায়নি — শেয়ার মেনু খোলা হচ্ছে।",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            } else {
+                                Toast.makeText(
+                                    this@PinKeyService,
+                                    "সরাসরি চ্যাটে ভয়েস পাঠাতে PinKey অ্যাপে ৪ নম্বর অনুমতি চালু করুন।",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         }
-                        shareFileViaIntent(contentUri, cleanMime, caption, true)
+                        shareFileViaIntent(contentUri, finalMime, caption, true)
                         return@post
                     }
 

@@ -9,11 +9,12 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 
 /**
- * Accessibility helper (v1.8) that sends pinned VOICE, PRODUCT, and IMAGE straight inside
+ * Accessibility helper (v1.9) that sends pinned OGG VOICE, PRODUCT, and IMAGE straight inside
  * the currently open WhatsApp / WhatsApp Business / Dual WhatsApp Business chat with 1 click:
- *  - Voice notes: supports BOTH the classic Attach -> Audio menu AND the redesigned 2025/2026
+ *  - Voice notes (.ogg / Opus): supports BOTH the classic Attach -> Audio menu AND the redesigned 2025/2026
  *    WhatsApp Business Attach -> Document -> Browse documents / Audio filter -> Search PK_* -> Send!
  *  - Images & Product Catalog: after commitContent() opens the in-chat preview, verifies
  *    the caption and automatically taps Send.
@@ -171,9 +172,31 @@ class PinKeyAccessibilityService : AccessibilityService() {
         handler.postDelayed(r, delayMs)
     }
 
+    private fun notify(msg: String) {
+        handler.post {
+            try {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+                // ignore toast error
+            }
+        }
+    }
+
+    private fun notifyTimeout(task: AutoSendTask) {
+        if (task.mode != Mode.VOICE_IN_CHAT) return
+        val msg = when (task.audioStep) {
+            AudioStep.TAP_ATTACH -> "ভয়েস সেন্ড থেমেছে: Attach আইকন খুঁজে পাওয়া যায়নি।"
+            AudioStep.TAP_AUDIO_OR_DOCUMENT -> "ভয়েস সেন্ড থেমেছে: Audio বা Document অপশন মেলেনি।"
+            AudioStep.PICK_AUDIO -> "ভয়েস সেন্ড থেমেছে: তালিকায় ${task.searchToken}.ogg পাওয়া যায়নি।"
+            AudioStep.CONFIRM_SEND -> "ভয়েস সেন্ড থেমেছে: Send বাটন খুঁজে পাওয়া যায়নি।"
+        }
+        notify(msg)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val task = activeTask ?: return
         if (System.currentTimeMillis() - task.createdAtMs > task.timeoutMs) {
+            notifyTimeout(task)
             clearTask()
             return
         }
@@ -187,7 +210,10 @@ class PinKeyAccessibilityService : AccessibilityService() {
         return p.contains("documentsui") ||
             p.contains("filemanager") ||
             p.contains("filepicker") ||
-            p.contains("media.module")
+            p.contains("media.module") ||
+            p.contains("nbu.files") ||
+            p.contains("com.vivo.file") ||
+            p.contains("com.bbk.file")
     }
 
     private fun getRootForPackage(targetPackage: String): AccessibilityNodeInfo? {
@@ -371,6 +397,7 @@ class PinKeyAccessibilityService : AccessibilityService() {
     private fun processActiveTask() {
         val task = activeTask ?: return
         if (System.currentTimeMillis() - task.createdAtMs > task.timeoutMs) {
+            notifyTimeout(task)
             clearTask()
             return
         }
@@ -552,7 +579,8 @@ class PinKeyAccessibilityService : AccessibilityService() {
                             val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
                             val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
                             val cls = n.className?.toString().orEmpty()
-                            !cls.contains("EditText") && (t == "audio" || t == "অডিও" || d == "audio" || d == "অডিও")
+                            val isLabel = t == "audio" || t == "অডিও" || d == "audio" || d == "অডিও"
+                            !cls.contains("EditText") && isLabel && (n.isClickable || n.parent?.isClickable == true)
                         }
                         if (audioChip != null && clickNodeOrParent(audioChip)) {
                             task.audioFilterTapped = true
@@ -588,7 +616,7 @@ class PinKeyAccessibilityService : AccessibilityService() {
                         if (searchInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
                             task.searchTyped = true
                             markActed()
-                            scheduleTick(620L)
+                            scheduleTick(700L)
                             return
                         }
                     } else if (!task.searchTapped) {
