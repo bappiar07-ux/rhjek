@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +18,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -33,7 +35,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Full native Android InputMethodService host for PinKey (v1.2 — Zero Login, Offline Bundled).
+ * Full native Android InputMethodService host for PinKey (v1.3 — Zero Login, Offline Bundled).
  * Loads PinKey directly from app/src/main/assets/www/ via https://appassets.androidplatform.net/
  * so WhatsApp, Messenger, TikTok, SMS, Email work IMMEDIATELY with:
  *  - NO Google Sign-In / NO login screen / NO account required
@@ -48,7 +50,7 @@ class PinKeyService : InputMethodService() {
         private const val LOCAL_URL = "https://$LOCAL_HOST/"
         private const val USE_OFFLINE_ASSETS = true
         private const val REMOTE_APP_URL = ""
-        private const val DEFAULT_HEIGHT_DP = 368
+        private const val DEFAULT_HEIGHT_DP = 336
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -89,6 +91,19 @@ class PinKeyService : InputMethodService() {
         val candidate = if (cleaned.isEmpty() || cleaned.endsWith("/")) "index.html" else cleaned
 
         val headers = mapOf("Access-Control-Allow-Origin" to "*")
+
+        // Return clean JSON error for /api/* in offline APK mode instead of index.html
+        if (candidate.startsWith("api/")) {
+            val jsonBytes = "{\"error\":\"অফলাইন মোডে এই AI ফিচারটি চালু নেই।\"}".toByteArray(Charsets.UTF_8)
+            return WebResourceResponse(
+                "application/json",
+                "UTF-8",
+                404,
+                "Not Found",
+                headers,
+                ByteArrayInputStream(jsonBytes)
+            )
+        }
 
         if (candidate.contains("..")) {
             return WebResourceResponse(
@@ -200,6 +215,19 @@ class PinKeyService : InputMethodService() {
                     } else {
                         request.deny()
                     }
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (filePathCallback == null) return false
+                    val acceptTypes = fileChooserParams?.acceptTypes ?: emptyArray()
+                    val firstMime = acceptTypes.firstOrNull { !it.isNullOrBlank() } ?: "*/*"
+                    val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                    FilePickerActivity.launch(this@PinKeyService, filePathCallback, firstMime, allowMultiple)
+                    return true
                 }
             }
             addJavascriptInterface(PinKeyBridge(), "AndroidIME")
