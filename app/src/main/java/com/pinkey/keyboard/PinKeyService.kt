@@ -4,15 +4,21 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipDescription
+import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -41,7 +47,7 @@ import java.io.FileOutputStream
 import org.json.JSONObject
 
 /**
- * Full native Android InputMethodService host for PinKey (v1.5 — Native Continuous Voice Typing).
+ * Full native Android InputMethodService host for PinKey (v1.6 — Direct Chat Auto-Send + Native Voice Typing).
  * Loads PinKey directly from app/src/main/assets/www/ via https://appassets.androidplatform.net/
  * so WhatsApp, Messenger, TikTok, SMS, Email work IMMEDIATELY with:
  *  - NO Google Sign-In / NO login screen / NO account required
@@ -56,7 +62,7 @@ class PinKeyService : InputMethodService() {
         private const val LOCAL_URL = "https://$LOCAL_HOST/"
         private const val USE_OFFLINE_ASSETS = true
         private const val REMOTE_APP_URL = ""
-        private const val DEFAULT_HEIGHT_DP = 336
+        private const val DEFAULT_HEIGHT_DP = 356
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -492,9 +498,95 @@ class PinKeyService : InputMethodService() {
         currentEditorInfo = null
     }
 
-    private fun shareFileViaIntent(fileUri: android.net.Uri, mimeType: String, caption: String) {
+    private fun saveAudioToMediaStore(bytes: ByteArray, cleanMime: String, displayName: String): String? {
+        return try {
+            val resolver = contentResolver
+            val titleStem = displayName.substringBeforeLast(".")
+            val safeMime = when {
+                cleanMime == "audio/mp3" -> "audio/mpeg"
+                cleanMime == "audio/x-wav" -> "audio/wav"
+                cleanMime == "audio/m4a" || cleanMime == "audio/x-m4a" -> "audio/mp4"
+                else -> cleanMime
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // Clean up older temporary PinKey voice files (> 2 minutes old)
+                val cutoffSec = (System.currentTimeMillis() / 1000L) - 120L
+                try {
+                    resolver.delete(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND ${MediaStore.MediaColumns.DATE_ADDED} < ?",
+                        arrayOf("%PinKey%", "PK_%", cutoffSec.toString())
+                    )
+                } catch (_: Exception) {
+                    // ignore cleanup failure
+                }
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+                    put(MediaStore.MediaColumns.TITLE, titleStem)
+                    put(MediaStore.MediaColumns.MIME_TYPE, safeMime)
+                    put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/PinKey")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: return null
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+                displayName
+            } else {
+                @Suppress("DEPRECATION")
+                val musicDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                    "PinKey"
+                )
+                if (!musicDir.exists()) musicDir.mkdirs()
+                val cutoffMs = System.currentTimeMillis() - 120_000L
+                musicDir.listFiles()?.forEach { f ->
+                    if (f.name.startsWith("PK_") && f.lastModified() < cutoffMs) {
+                        f.delete()
+                    }
+                }
+                val outFile = File(musicDir, displayName)
+                FileOutputStream(outFile).use { it.write(bytes) }
+                MediaScannerConnection.scanFile(
+                    this,
+                    arrayOf(outFile.absolutePath),
+                    arrayOf(safeMime),
+                    null
+                )
+                displayName
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun shareFileViaIntent(
+        fileUri: Uri,
+        mimeType: String,
+        caption: String,
+        isAudio: Boolean
+    ) {
         val targetPackage = currentEditorInfo?.packageName
         val safeClip = ClipData.newRawUri("pinkey_media", fileUri)
+        val capturedTitle = PinKeyAccessibilityService.instance?.readActiveChatTitle(targetPackage)
+        if (!targetPackage.isNullOrBlank() && targetPackage != packageName && PinKeyAccessibilityService.isEnabled()) {
+            PinKeyAccessibilityService.instance?.armIntentAutoSend(
+                targetPackage = targetPackage,
+                chatTitle = capturedTitle.orEmpty(),
+                caption = caption,
+                isAudio = isAudio
+            )
+        }
+
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             clipData = safeClip
@@ -506,6 +598,20 @@ class PinKeyService : InputMethodService() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (!targetPackage.isNullOrBlank() && targetPackage != packageName) {
                 setPackage(targetPackage)
+                try {
+                    val matches = packageManager.queryIntentActivities(this, 0)
+                    val directMatch = matches.firstOrNull {
+                        it.activityInfo?.packageName == targetPackage
+                    }
+                    if (matches.size == 1 && directMatch != null) {
+                        component = ComponentName(
+                            directMatch.activityInfo.packageName,
+                            directMatch.activityInfo.name
+                        )
+                    }
+                } catch (_: Exception) {
+                    // keep setPackage fallback
+                }
             }
         }
         try {
@@ -529,6 +635,33 @@ class PinKeyService : InputMethodService() {
                 // ignore
             }
         }
+    }
+
+    private fun tryCommitContent(
+        contentUri: Uri,
+        safeName: String,
+        cleanMime: String
+    ): Boolean {
+        val ic = currentInputConnection ?: return false
+        val info = currentEditorInfo ?: return false
+        val supported = EditorInfoCompat.getContentMimeTypes(info)
+        val acceptsMime = supported.any { pattern ->
+            pattern == "*/*" ||
+                pattern.equals(cleanMime, ignoreCase = true) ||
+                (pattern.endsWith("/*") && cleanMime.startsWith(pattern.removeSuffix("*")))
+        }
+        if (!acceptsMime) return false
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+            InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
+        } else {
+            0
+        }
+        val inputContentInfo = InputContentInfoCompat(
+            contentUri,
+            ClipDescription(safeName, arrayOf(cleanMime)),
+            null
+        )
+        return InputConnectionCompat.commitContent(ic, info, inputContentInfo, flags, null)
     }
 
     inner class PinKeyBridge {
@@ -637,45 +770,106 @@ class PinKeyService : InputMethodService() {
                 mainHandler.post {
                     val ic = currentInputConnection
                     val info = currentEditorInfo
+                    val targetPkg = info?.packageName.orEmpty()
                     val cleanMime = mimeType.substringBefore(";").trim().lowercase()
-
-                    var committed = false
-                    // CRITICAL: When sending an image WITH a text caption (e.g., Product Catalog),
-                    // WhatsApp/Messenger open a full-screen preview on commitContent() and drop
-                    // any subsequent ic.commitText(caption). Always use ACTION_SEND with both
-                    // EXTRA_STREAM + EXTRA_TEXT + ClipData so photo and text arrive together!
-                    val needsCombinedImageCaption = cleanMime.startsWith("image/") && caption.isNotBlank()
                     val isAudio = cleanMime.startsWith("audio/")
+                    val isImage = cleanMime.startsWith("image/")
+                    val isWhatsApp = targetPkg == "com.whatsapp" || targetPkg == "com.whatsapp.w4b"
+                    val autoService = PinKeyAccessibilityService.instance
 
-                    if (!needsCombinedImageCaption && !isAudio && ic != null && info != null) {
-                        val supported = EditorInfoCompat.getContentMimeTypes(info)
-                        val acceptsMime = supported.any { pattern ->
+                    // 1. VOICE / AUDIO inside WhatsApp or WhatsApp Business (including Dual/Cloned app!):
+                    //    Save uniquely into Music/PinKey via MediaStore, then let PinKeyAccessibilityService
+                    //    run Attach -> Audio -> pick exact file -> Send right INSIDE the active chat!
+                    //    This avoids leaving the chat AND completely avoids "Complete action using".
+                    if (isAudio) {
+                        if (tryCommitContent(contentUri, safeName, cleanMime)) {
+                            return@post
+                        }
+                        if (isWhatsApp && autoService != null && PinKeyAccessibilityService.isEnabled()) {
+                            val ext = safeName.substringAfterLast(".", "wav").ifBlank { "wav" }
+                            val stamp = (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
+                            val stem = safeName.substringBeforeLast(".").take(22).ifBlank { "voice" }
+                            val uniqueAudioName = "PK_${stamp}_${stem}.${ext}"
+                            val savedName = saveAudioToMediaStore(bytes, cleanMime, uniqueAudioName)
+                            if (savedName != null) {
+                                autoService.armAudioInChatAutoSend(
+                                    targetPackage = targetPkg,
+                                    displayName = savedName,
+                                    titleHint = stem
+                                )
+                                requestHideSelf(0)
+                                return@post
+                            }
+                        }
+                        shareFileViaIntent(contentUri, cleanMime, caption, true)
+                        return@post
+                    }
+
+                    // 2. IMAGE & PRODUCT CATALOG (image + caption):
+                    //    Always attempt direct InputConnectionCompat.commitContent() right into the
+                    //    active open chat! For products with captions, commit the caption into the
+                    //    composer first (and also pass it to AccessibilityService as a backup if the
+                    //    preview caption box starts empty), then tap Send automatically.
+                    if (isImage) {
+                        val supported = if (info != null) EditorInfoCompat.getContentMimeTypes(info) else emptyArray()
+                        val acceptsImage = supported.any { pattern ->
                             pattern == "*/*" ||
                                 pattern.equals(cleanMime, ignoreCase = true) ||
                                 (pattern.endsWith("/*") && cleanMime.startsWith(pattern.removeSuffix("*")))
                         }
-                        if (acceptsMime) {
-                            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
-                                InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION
-                            } else {
-                                0
+
+                        if (acceptsImage && ic != null && info != null) {
+                            if (autoService != null && PinKeyAccessibilityService.isEnabled()) {
+                                autoService.armDirectPreviewAutoSend(targetPkg, caption)
                             }
-                            val inputContentInfo = InputContentInfoCompat(
-                                contentUri,
-                                ClipDescription(safeName, arrayOf(cleanMime)),
-                                null
-                            )
-                            committed = InputConnectionCompat.commitContent(ic, info, inputContentInfo, flags, null)
+                            if (caption.isNotBlank()) {
+                                ic.commitText(caption, 1)
+                                mainHandler.postDelayed({
+                                    val committed = tryCommitContent(contentUri, safeName, cleanMime)
+                                    if (!committed) {
+                                        shareFileViaIntent(contentUri, cleanMime, caption, false)
+                                    }
+                                }, 120L)
+                            } else {
+                                val committed = tryCommitContent(contentUri, safeName, cleanMime)
+                                if (!committed) {
+                                    shareFileViaIntent(contentUri, cleanMime, caption, false)
+                                }
+                            }
+                            return@post
                         }
+
+                        shareFileViaIntent(contentUri, cleanMime, caption, false)
+                        return@post
                     }
 
-                    if (!committed) {
-                        shareFileViaIntent(contentUri, cleanMime, caption)
+                    // 3. Any other media type
+                    if (!tryCommitContent(contentUri, safeName, cleanMime)) {
+                        shareFileViaIntent(contentUri, cleanMime, caption, false)
                     }
                 }
                 true
             } catch (_: Exception) {
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun hasAutoSendAccess(): Boolean {
+            return PinKeyAccessibilityService.isEnabled()
+        }
+
+        @JavascriptInterface
+        fun openAutoSendSettings() {
+            mainHandler.post {
+                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    // ignore
+                }
             }
         }
 
@@ -710,8 +904,8 @@ class PinKeyService : InputMethodService() {
         fun resizeKeyboard(heightDp: Int) {
             mainHandler.post {
                 val metrics = resources.displayMetrics
-                val maxScreenPx = (metrics.heightPixels * 0.62f).toInt().coerceAtLeast(280)
-                val requestedPx = (metrics.density * heightDp.coerceIn(240, 520)).toInt()
+                val maxScreenPx = (metrics.heightPixels * 0.66f).toInt().coerceAtLeast(320)
+                val requestedPx = (metrics.density * heightDp.coerceIn(260, 560)).toInt()
                 val finalPx = requestedPx.coerceAtMost(maxScreenPx)
                 webView?.layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,

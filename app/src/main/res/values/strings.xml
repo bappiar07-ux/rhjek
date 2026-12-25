@@ -4,4 +4,6 @@
     <string name="ime_name">PinKey স্মার্ট বাংলা কিবোর্ড</string>
     <string name="subtype_bn">বাংলা (PinKey)</string>
     <string name="subtype_en">English (PinKey)</string>
+    <string name="accessibility_label">PinKey অটো-সেন্ড (১ ক্লিকে চ্যাটে পাঠান)</string>
+    <string name="accessibility_desc">খোলা WhatsApp / WhatsApp Business চ্যাটে পিন করা ভয়েস, প্রোডাক্ট ও ছবি সরাসরি ১ ক্লিকে পাঠাতে ব্যবহৃত হয়।</string>
 </resources>
