@@ -11,13 +11,13 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Optional Accessibility helper that powers 1-tap auto-send directly inside the
- * currently open WhatsApp / WhatsApp Business / Dual WhatsApp Business chat:
- *  - Voice notes: runs Attach -> Audio -> exact PK_* file -> Send right INSIDE the chat,
- *    never leaving the chat and never popping up "Complete action using".
+ * Accessibility helper (v1.8) that sends pinned VOICE, PRODUCT, and IMAGE straight inside
+ * the currently open WhatsApp / WhatsApp Business / Dual WhatsApp Business chat with 1 click:
+ *  - Voice notes: supports BOTH the classic Attach -> Audio menu AND the redesigned 2025/2026
+ *    WhatsApp Business Attach -> Document -> Browse documents / Audio filter -> Search PK_* -> Send!
  *  - Images & Product Catalog: after commitContent() opens the in-chat preview, verifies
- *    the caption is filled and automatically clicks the Send button.
- *  - Intent fallback: resolves app/contact picker automatically when ACTION_SEND is used.
+ *    the caption and automatically taps Send.
+ *  - Intent fallback: resolves Dual-App chooser and contact picker if ACTION_SEND is used.
  */
 class PinKeyAccessibilityService : AccessibilityService() {
 
@@ -29,14 +29,14 @@ class PinKeyAccessibilityService : AccessibilityService() {
     }
 
     private enum class Mode {
-        AUDIO_IN_CHAT,
+        VOICE_IN_CHAT,
         DIRECT_PREVIEW,
         INTENT_FALLBACK
     }
 
     private enum class AudioStep {
         TAP_ATTACH,
-        TAP_AUDIO,
+        TAP_AUDIO_OR_DOCUMENT,
         PICK_AUDIO,
         CONFIRM_SEND
     }
@@ -47,14 +47,18 @@ class PinKeyAccessibilityService : AccessibilityService() {
         val createdAtMs: Long,
         val timeoutMs: Long,
         val displayName: String = "",
-        val titleHint: String = "",
+        val searchToken: String = "",
         val chatTitle: String = "",
         val caption: String = "",
         val isAudio: Boolean = false,
         var audioStep: AudioStep = AudioStep.TAP_ATTACH,
-        var searchTriggered: Boolean = false,
+        var browseTapped: Boolean = false,
+        var audioFilterTapped: Boolean = false,
+        var searchTapped: Boolean = false,
+        var searchTyped: Boolean = false,
         var contactTapped: Boolean = false,
         var captionApplied: Boolean = false,
+        var confirmTaps: Int = 0,
         var attempts: Int = 0
     )
 
@@ -94,26 +98,30 @@ class PinKeyAccessibilityService : AccessibilityService() {
             "${targetPackage}:id/toolbar_title"
         )
         for (id in ids) {
-            val nodes = root.findAccessibilityNodeInfosByViewId(id)
-            val txt = nodes?.firstOrNull()?.text?.toString()?.trim()
-            if (!txt.isNullOrBlank()) return txt
+            try {
+                val nodes = root.findAccessibilityNodeInfosByViewId(id)
+                val txt = nodes?.firstOrNull()?.text?.toString()?.trim()
+                if (!txt.isNullOrBlank()) return txt
+            } catch (_: Exception) {
+                // ignore
+            }
         }
         return null
     }
 
-    fun armAudioInChatAutoSend(
+    fun armVoiceInChatAutoSend(
         targetPackage: String,
         displayName: String,
-        titleHint: String
+        searchToken: String
     ) {
         clearTask()
         activeTask = AutoSendTask(
-            mode = Mode.AUDIO_IN_CHAT,
+            mode = Mode.VOICE_IN_CHAT,
             targetPackage = targetPackage,
             createdAtMs = System.currentTimeMillis(),
-            timeoutMs = 15_000L,
+            timeoutMs = 22_000L,
             displayName = displayName,
-            titleHint = titleHint,
+            searchToken = searchToken,
             audioStep = AudioStep.TAP_ATTACH
         )
         scheduleTick(220L)
@@ -125,7 +133,7 @@ class PinKeyAccessibilityService : AccessibilityService() {
             mode = Mode.DIRECT_PREVIEW,
             targetPackage = targetPackage,
             createdAtMs = System.currentTimeMillis(),
-            timeoutMs = 8_000L,
+            timeoutMs = 9_000L,
             caption = caption
         )
         scheduleTick(260L)
@@ -142,7 +150,7 @@ class PinKeyAccessibilityService : AccessibilityService() {
             mode = Mode.INTENT_FALLBACK,
             targetPackage = targetPackage,
             createdAtMs = System.currentTimeMillis(),
-            timeoutMs = 12_000L,
+            timeoutMs = 14_000L,
             chatTitle = chatTitle,
             caption = caption,
             isAudio = isAudio
@@ -171,7 +179,15 @@ class PinKeyAccessibilityService : AccessibilityService() {
         }
         val pkg = event?.packageName?.toString().orEmpty()
         if (pkg == packageName) return
-        scheduleTick(120L)
+        scheduleTick(130L)
+    }
+
+    private fun isFilePickerPackage(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        return p.contains("documentsui") ||
+            p.contains("filemanager") ||
+            p.contains("filepicker") ||
+            p.contains("media.module")
     }
 
     private fun getRootForPackage(targetPackage: String): AccessibilityNodeInfo? {
@@ -188,15 +204,22 @@ class PinKeyAccessibilityService : AccessibilityService() {
                 }
             }
         } catch (_: Exception) {
-            // fallback to active root
+            // fallback
         }
         return active
     }
 
+    private fun getActiveOrPickerRoot(targetPackage: String): AccessibilityNodeInfo? {
+        val active = rootInActiveWindow
+        val activePkg = active?.packageName?.toString().orEmpty()
+        if (active != null && (activePkg == targetPackage || isFilePickerPackage(activePkg))) {
+            return active
+        }
+        return getRootForPackage(targetPackage)
+    }
+
     private fun canAct(): Boolean {
-        val now = System.currentTimeMillis()
-        if (now - lastActionMs < 280L) return false
-        return true
+        return (System.currentTimeMillis() - lastActionMs) >= 260L
     }
 
     private fun markActed() {
@@ -206,16 +229,38 @@ class PinKeyAccessibilityService : AccessibilityService() {
     private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {
         var cur = node
         var depth = 0
-        while (cur != null && depth < 5) {
-            if (cur.isClickable && cur.isEnabled) {
-                val ok = cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                if (ok) {
+        while (cur != null && depth < 6) {
+            try {
+                if (cur.isClickable && cur.isEnabled) {
+                    val ok = cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    if (ok) {
+                        markActed()
+                        return true
+                    }
+                }
+                cur = cur.parent
+            } catch (_: Exception) {
+                return false
+            }
+            depth++
+        }
+        return false
+    }
+
+    private fun tryScrollForward(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        try {
+            if (node.isVisibleToUser && node.isScrollable) {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
                     markActed()
                     return true
                 }
             }
-            cur = cur.parent
-            depth++
+            for (i in 0 until node.childCount) {
+                if (tryScrollForward(node.getChild(i))) return true
+            }
+        } catch (_: Exception) {
+            // ignore stale node
         }
         return false
     }
@@ -238,12 +283,16 @@ class PinKeyAccessibilityService : AccessibilityService() {
         predicate: (AccessibilityNodeInfo) -> Boolean
     ): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.isVisibleToUser && predicate(node)) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            val found = findNodeByPredicate(node.getChild(i), predicate)
-            if (found != null) return found
+        try {
+            if (node.isVisibleToUser && predicate(node)) {
+                return node
+            }
+            for (i in 0 until node.childCount) {
+                val found = findNodeByPredicate(node.getChild(i), predicate)
+                if (found != null) return found
+            }
+        } catch (_: Exception) {
+            return null
         }
         return null
     }
@@ -307,6 +356,18 @@ class PinKeyAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isAttachSheetVisible(root: AccessibilityNodeInfo): Boolean {
+        val hasGallery = findNodeByPredicate(root) { n ->
+            val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+            t == "gallery" || t == "গ্যালারি"
+        } != null
+        val hasDocOrAudio = findNodeByPredicate(root) { n ->
+            val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+            t == "document" || t == "ডকুমেন্ট" || t == "audio" || t == "অডিও"
+        } != null
+        return hasGallery && hasDocOrAudio
+    }
+
     private fun processActiveTask() {
         val task = activeTask ?: return
         if (System.currentTimeMillis() - task.createdAtMs > task.timeoutMs) {
@@ -320,7 +381,7 @@ class PinKeyAccessibilityService : AccessibilityService() {
 
         when (task.mode) {
             Mode.DIRECT_PREVIEW -> handleDirectPreview(task)
-            Mode.AUDIO_IN_CHAT -> handleAudioInChat(task)
+            Mode.VOICE_IN_CHAT -> handleVoiceInChat(task)
             Mode.INTENT_FALLBACK -> handleIntentFallback(task)
         }
     }
@@ -332,7 +393,6 @@ class PinKeyAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Wait until the media preview caption box or non-chat send button appears
         val hasPreviewCaption = findByViewIds(
             root,
             listOf(
@@ -349,7 +409,6 @@ class PinKeyAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Avoid tapping WhatsApp's empty-chat mic/send button before preview opens
         if (hasPreviewCaption || task.attempts >= 2) {
             val sendBtn = findSendButton(root, task.targetPackage)
             if (sendBtn != null && clickNodeOrParent(sendBtn)) {
@@ -362,15 +421,22 @@ class PinKeyAccessibilityService : AccessibilityService() {
         scheduleTick(260L)
     }
 
-    private fun handleAudioInChat(task: AutoSendTask) {
-        val root = getRootForPackage(task.targetPackage)
-        if (root == null || root.packageName?.toString() != task.targetPackage) {
+    private fun handleVoiceInChat(task: AutoSendTask) {
+        val root = getActiveOrPickerRoot(task.targetPackage)
+        if (root == null) {
             scheduleTick(240L)
             return
         }
+        val currentPkg = root.packageName?.toString().orEmpty()
 
         when (task.audioStep) {
             AudioStep.TAP_ATTACH -> {
+                if (isAttachSheetVisible(root)) {
+                    task.audioStep = AudioStep.TAP_AUDIO_OR_DOCUMENT
+                    task.attempts = 0
+                    scheduleTick(180L)
+                    return
+                }
                 val attach = findByViewIds(
                     root,
                     listOf(
@@ -383,16 +449,17 @@ class PinKeyAccessibilityService : AccessibilityService() {
                     desc == "attach" || desc.contains("সংযুক্ত")
                 }
                 if (attach != null && clickNodeOrParent(attach)) {
-                    task.audioStep = AudioStep.TAP_AUDIO
+                    task.audioStep = AudioStep.TAP_AUDIO_OR_DOCUMENT
                     task.attempts = 0
-                    scheduleTick(340L)
+                    scheduleTick(360L)
                 } else {
                     task.attempts++
                     scheduleTick(260L)
                 }
             }
 
-            AudioStep.TAP_AUDIO -> {
+            AudioStep.TAP_AUDIO_OR_DOCUMENT -> {
+                // 1st priority: Classic WhatsApp standalone "Audio" tile
                 val audioItem = findNodeByPredicate(root) { n ->
                     val txt = n.text?.toString()?.trim()?.lowercase().orEmpty()
                     val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
@@ -402,100 +469,194 @@ class PinKeyAccessibilityService : AccessibilityService() {
                     task.audioStep = AudioStep.PICK_AUDIO
                     task.attempts = 0
                     scheduleTick(520L)
-                } else {
-                    task.attempts++
-                    scheduleTick(280L)
-                }
-            }
-
-            AudioStep.PICK_AUDIO -> {
-                val stem = task.displayName.substringBeforeLast(".")
-                val tokenMatch = findNodeByPredicate(root) { n ->
-                    val txt = n.text?.toString().orEmpty()
-                    val desc = n.contentDescription?.toString().orEmpty()
-                    txt.contains(task.displayName, ignoreCase = true) ||
-                        desc.contains(task.displayName, ignoreCase = true) ||
-                        (stem.length >= 6 && (txt.contains(stem, ignoreCase = true) || desc.contains(stem, ignoreCase = true)))
-                }
-                if (tokenMatch != null && clickNodeOrParent(tokenMatch)) {
-                    task.audioStep = AudioStep.CONFIRM_SEND
-                    task.attempts = 0
-                    scheduleTick(380L)
                     return
                 }
 
-                // Trigger the Audio picker's Search icon once so the exact PK_* voice file jumps to top
-                if (!task.searchTriggered && task.attempts >= 1) {
-                    val searchInput = findByViewIds(
-                        root,
-                        listOf(
-                            "${task.targetPackage}:id/search_src_text",
-                            "com.whatsapp:id/search_src_text",
-                            "com.whatsapp.w4b:id/search_src_text",
-                            "androidx.appcompat:id/search_src_text"
-                        )
-                    )
-                    if (searchInput != null) {
-                        val query = stem.take(10)
-                        val args = Bundle().apply {
-                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
-                        }
-                        if (searchInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                            task.searchTriggered = true
-                            markActed()
-                            scheduleTick(520L)
-                            return
-                        }
-                    } else {
-                        val searchBtn = findByViewIds(
-                            root,
-                            listOf(
-                                "${task.targetPackage}:id/menuitem_search",
-                                "com.whatsapp:id/menuitem_search",
-                                "com.whatsapp.w4b:id/menuitem_search"
-                            )
-                        ) ?: findNodeByPredicate(root) { n ->
-                            val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                            desc == "search" || desc == "খুঁজুন"
-                        }
-                        if (searchBtn != null && clickNodeOrParent(searchBtn)) {
-                            scheduleTick(320L)
-                            return
-                        }
-                    }
+                // 2nd priority: Redesigned 2025/2026 WhatsApp Business "Document" tile (includes Audio!)
+                val docItem = findNodeByPredicate(root) { n ->
+                    val txt = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                    val desc = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                    val id = n.viewIdResourceName?.lowercase().orEmpty()
+                    txt == "document" ||
+                        txt == "ডকুমেন্ট" ||
+                        desc == "document" ||
+                        desc == "ডকুমেন্ট" ||
+                        id.contains("pickfiletype_document")
+                }
+                if (docItem != null && clickNodeOrParent(docItem)) {
+                    task.audioStep = AudioStep.PICK_AUDIO
+                    task.attempts = 0
+                    scheduleTick(600L)
+                    return
                 }
 
-                task.attempts++
-                scheduleTick(360L)
-            }
-
-            AudioStep.CONFIRM_SEND -> {
-                val confirmBtn = findByViewIds(
-                    root,
-                    listOf(
-                        "android:id/button1",
-                        "${task.targetPackage}:id/send",
-                        "com.whatsapp:id/send",
-                        "com.whatsapp.w4b:id/send"
-                    )
-                ) ?: findSendButton(root, task.targetPackage)
-
-                if (confirmBtn != null && clickNodeOrParent(confirmBtn)) {
-                    // WhatsApp audio confirmation dialog may dismiss into preview with a second Send button
-                    val txt = confirmBtn.text?.toString()?.lowercase().orEmpty()
-                    val isDialogOk = confirmBtn.viewIdResourceName == "android:id/button1" &&
-                        !txt.contains("send") && !txt.contains("পাঠান")
-                    if (isDialogOk && task.attempts < 1) {
-                        task.attempts++
-                        scheduleTick(360L)
-                    } else {
-                        clearTask()
-                    }
+                // Try scrolling the Attach sheet in case items sit below the fold
+                if (task.attempts >= 2 && tryScrollForward(root)) {
+                    scheduleTick(340L)
                     return
                 }
 
                 task.attempts++
                 scheduleTick(280L)
+            }
+
+            AudioStep.PICK_AUDIO -> {
+                val token = task.searchToken
+                // A. Check if the exact PK_* file is already visible in list (skip EditText/search box!)
+                val fileMatch = findNodeByPredicate(root) { n ->
+                    val cls = n.className?.toString().orEmpty()
+                    val id = n.viewIdResourceName?.lowercase().orEmpty()
+                    if (cls.contains("EditText") || id.contains("search_src_text")) {
+                        return@findNodeByPredicate false
+                    }
+                    val txt = n.text?.toString().orEmpty()
+                    val desc = n.contentDescription?.toString().orEmpty()
+                    txt.contains(task.displayName, ignoreCase = true) ||
+                        desc.contains(task.displayName, ignoreCase = true) ||
+                        (token.length >= 6 && (txt.contains(token, ignoreCase = true) || desc.contains(token, ignoreCase = true)))
+                }
+                if (fileMatch != null && clickNodeOrParent(fileMatch)) {
+                    task.audioStep = AudioStep.CONFIRM_SEND
+                    task.attempts = 0
+                    scheduleTick(480L)
+                    return
+                }
+
+                // B. Inside WhatsApp's Document screen, tap "Browse documents" / "Browse other docs" if shown
+                if (currentPkg == task.targetPackage && !task.browseTapped && !task.searchTyped) {
+                    val browseBtn = findNodeByPredicate(root) { n ->
+                        val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                        val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                        t.contains("browse documents") ||
+                            t.contains("browse other docs") ||
+                            t.contains("choose document") ||
+                            t.contains("অন্যান্য ডকুমেন্ট") ||
+                            d.contains("browse documents") ||
+                            d.contains("browse other docs")
+                    }
+                    if (browseBtn != null && clickNodeOrParent(browseBtn)) {
+                        task.browseTapped = true
+                        task.searchTapped = false
+                        task.searchTyped = false
+                        task.attempts = 0
+                        scheduleTick(620L)
+                        return
+                    }
+                }
+
+                // C. Optional: tap "Audio" filter chip inside documentsui or WhatsApp Document picker
+                if (!task.audioFilterTapped && !task.searchTyped) {
+                    val inPickerScreen = isFilePickerPackage(currentPkg) || task.attempts >= 1
+                    if (inPickerScreen) {
+                        val audioChip = findNodeByPredicate(root) { n ->
+                            val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+                            val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                            val cls = n.className?.toString().orEmpty()
+                            !cls.contains("EditText") && (t == "audio" || t == "অডিও" || d == "audio" || d == "অডিও")
+                        }
+                        if (audioChip != null && clickNodeOrParent(audioChip)) {
+                            task.audioFilterTapped = true
+                            scheduleTick(520L)
+                            return
+                        }
+                    }
+                }
+
+                // D. Use Search box (works in BOTH WhatsApp picker AND Android documentsui!)
+                if (!task.searchTyped) {
+                    val searchInput = findByViewIds(
+                        root,
+                        listOf(
+                            "${currentPkg}:id/search_src_text",
+                            "com.whatsapp:id/search_src_text",
+                            "com.whatsapp.w4b:id/search_src_text",
+                            "com.google.android.documentsui:id/search_src_text",
+                            "com.android.documentsui:id/search_src_text",
+                            "androidx.appcompat:id/search_src_text"
+                        )
+                    ) ?: findNodeByPredicate(root) { n ->
+                        val cls = n.className?.toString().orEmpty()
+                        val hint = n.hintText?.toString()?.lowercase().orEmpty()
+                        cls.contains("EditText") && (hint.contains("search") || hint.contains("খুঁজ") || task.searchTapped)
+                    }
+
+                    if (searchInput != null) {
+                        val args = Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, token)
+                        }
+                        searchInput.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        if (searchInput.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                            task.searchTyped = true
+                            markActed()
+                            scheduleTick(620L)
+                            return
+                        }
+                    } else if (!task.searchTapped) {
+                        val searchBtn = findByViewIds(
+                            root,
+                            listOf(
+                                "${currentPkg}:id/menuitem_search",
+                                "${currentPkg}:id/option_menu_search",
+                                "com.whatsapp:id/menuitem_search",
+                                "com.whatsapp.w4b:id/menuitem_search",
+                                "com.google.android.documentsui:id/option_menu_search",
+                                "com.android.documentsui:id/option_menu_search"
+                            )
+                        ) ?: findNodeByPredicate(root) { n ->
+                            val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                            d == "search" || d == "খুঁজুন" || d.contains("search")
+                        }
+                        if (searchBtn != null && clickNodeOrParent(searchBtn)) {
+                            task.searchTapped = true
+                            scheduleTick(420L)
+                            return
+                        }
+                    }
+                }
+
+                // Scroll down once if file is just below the fold
+                if (task.attempts >= 3 && tryScrollForward(root)) {
+                    task.attempts++
+                    scheduleTick(380L)
+                    return
+                }
+
+                task.attempts++
+                scheduleTick(380L)
+            }
+
+            AudioStep.CONFIRM_SEND -> {
+                if (currentPkg != task.targetPackage) {
+                    // Still transitioning back from documentsui to WhatsApp
+                    task.attempts++
+                    scheduleTick(320L)
+                    return
+                }
+
+                val dialogSend = findByViewIds(root, listOf("android:id/button1"))
+                if (dialogSend != null) {
+                    val txt = dialogSend.text?.toString()?.trim()?.lowercase().orEmpty()
+                    if (txt.isEmpty() || txt.contains("send") || txt.contains("পাঠান") || txt == "ok") {
+                        if (clickNodeOrParent(dialogSend)) {
+                            task.confirmTaps++
+                            if (txt.contains("send") || txt.contains("পাঠান") || task.confirmTaps >= 2) {
+                                clearTask()
+                            } else {
+                                scheduleTick(420L)
+                            }
+                            return
+                        }
+                    }
+                }
+
+                val sendBtn = findSendButton(root, task.targetPackage)
+                if (sendBtn != null && clickNodeOrParent(sendBtn)) {
+                    clearTask()
+                    return
+                }
+
+                task.attempts++
+                scheduleTick(300L)
             }
         }
     }
@@ -507,7 +668,6 @@ class PinKeyAccessibilityService : AccessibilityService() {
         }
         val activePkg = active.packageName?.toString().orEmpty()
 
-        // Step 1: If Dual-App / Resolver chooser popped up, auto-pick WhatsApp Business / target app
         if (activePkg == "android" || activePkg.contains("intentresolver")) {
             val pick = findNodeByPredicate(active) { n ->
                 val txt = n.text?.toString()?.trim().orEmpty()
@@ -531,7 +691,6 @@ class PinKeyAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Step 2: Match open chat contact name if on WhatsApp "Send to..." picker
         if (task.chatTitle.isNotBlank() && !task.contactTapped) {
             val contactNode = findNodeByPredicate(root) { n ->
                 val txt = n.text?.toString()?.trim().orEmpty()
@@ -544,7 +703,6 @@ class PinKeyAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Step 3: Fill caption if preview screen appears, then tap Send
         if (task.caption.isNotBlank() && !task.captionApplied && !task.isAudio) {
             if (setCaptionText(root, task.targetPackage, task.caption)) {
                 task.captionApplied = true

@@ -31,9 +31,9 @@ class MainActivity : AppCompatActivity() {
     private fun updateAutoSendButtonLabel() {
         val enabled = PinKeyAccessibilityService.isEnabled()
         autoSendBtn?.text = if (enabled) {
-            "৪. অটো-সেন্ড চালু আছে ✓ (WhatsApp চ্যাটে ১ ক্লিক)"
+            "৪. ভয়েস অটো-সেন্ড চালু আছে ✓"
         } else {
-            "৪. অটো-সেন্ড চালু করুন (১ ক্লিকে সরাসরি চ্যাটে)"
+            "৪. ভয়েস অটো-সেন্ড চালু করুন (১ ক্লিকে চ্যাটে)"
         }
     }
 
@@ -47,23 +47,24 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(56, 110, 56, 56)
+            setPadding(56, 96, 56, 56)
         }
 
         val title = TextView(this).apply {
-            text = "PinKey ডিফল্ট কিবোর্ড (v1.6)"
+            text = "PinKey ডিফল্ট কিবোর্ড (v1.8)"
             textSize = 23f
-            setPadding(0, 0, 0, 18)
+            setPadding(0, 0, 0, 16)
         }
 
         val desc = TextView(this).apply {
-            text = "কোনো লগইন বা Google Sign-In লাগবে না — অফলাইনে সরাসরি চালু হবে!\n\n" +
-                "১. 'কিবোর্ড চালু করুন' বাটনে চাপ দিয়ে PinKey অন করুন।\n" +
+            text = "পিন করা ভয়েস, প্রোডাক্ট ও ছবি সরাসরি খোলা চ্যাটে ১ ক্লিকে পাঠাতে নিচের ৪টি ধাপ সম্পন্ন করুন:\n\n" +
+                "১. 'কিবোর্ড চালু করুন' চাপ দিয়ে PinKey অন করুন।\n" +
                 "২. 'ডিফল্ট কিবোর্ড সিলেক্ট করুন' চাপ দিয়ে PinKey বেছে নিন।\n" +
-                "৩. ভয়েস টাইপিং ও রেকর্ডিংয়ের জন্য মাইক্রোফোন অনুমতি দিন।\n" +
-                "৪. পিন করা ভয়েস, প্রোডাক্ট ও ছবি সরাসরি খোলা চ্যাটে অটো-সেন্ড করতে Accessibility অনুমতি চালু করুন (তাহলে আর WhatsApp বাছাই করার পপআপ আসবে না)।"
-            textSize = 14.5f
-            setPadding(0, 0, 0, 32)
+                "৩. ভয়েস টাইপিংয়ের জন্য মাইক্রোফোন অনুমতি দিন।\n" +
+                "৪. ভয়েস সরাসরি চ্যাটে পাঠাতে 'ভয়েস অটো-সেন্ড চালু করুন' চাপ দিয়ে তালিকা থেকে 'PinKey ভয়েস অটো-সেন্ড' অন করুন।\n\n" +
+                "টিপস: 'App restricted' দেখালে Settings → Apps → PinKey → উপরের ⋮ → Allow restricted settings দিন।"
+            textSize = 14f
+            setPadding(0, 0, 0, 28)
         }
 
         val enableBtn = Button(this).apply {
@@ -100,7 +101,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 Toast.makeText(
                     this@MainActivity,
-                    "তালিকা থেকে 'PinKey অটো-সেন্ড' খুঁজে অন করে দিন।",
+                    "তালিকা থেকে 'PinKey ভয়েস অটো-সেন্ড' খুঁজে অন করুন।",
                     Toast.LENGTH_LONG
                 ).show()
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
